@@ -2,8 +2,8 @@
 capex sweep. Run prepare_oahu.py first. Results go to results/oahu/.
 
 Usage:
-  python run_oahu.py                      # 8 pathways (2 policies x 4 wave cases) + 2045 sweep
-  python run_oahu.py --only rps:moderate  # one pathway
+  python run_oahu.py                      # 14 pathways (2 policies x [no wave + 6 cost projections]) + 2045 sweep
+  python run_oahu.py --only rps:P2        # one pathway
   python run_oahu.py --solver highs       # default: Gurobi if licensed, else HiGHS
 """
 import argparse
@@ -48,7 +48,13 @@ def wave_cost(year, scenario):
 
 
 def cable_cost(km):
+    """Wave export cable, $/MW-yr. Zero by default: the wave CapEx projections include cabling."""
     return annuity(A.DISCOUNT_RATE, A.CABLE_LIFETIME) * (A.CABLE_COST_PER_MW_KM * km + A.CABLE_LANDFALL_PER_MW)
+
+
+def offwind_cable_cost(km):
+    return annuity(A.DISCOUNT_RATE, A.CABLE_LIFETIME) * (A.OFFWIND_CABLE_COST_PER_MW_KM * km
+                                                         + A.OFFWIND_CABLE_LANDFALL_PER_MW)
 
 
 def fuel_cost(fuel, heat_rate, kind):
@@ -139,7 +145,7 @@ def build_network(ts, sites, fleet, year, policy, wave, carried, wave_override=N
     for tech, profile in [("solar", "solar_cf"), ("onwind", "wind_cf"), ("offwind", "offwind_cf")]:
         cc, _ = tech_cost(tech, year)
         if tech == "offwind":
-            cc += cable_cost(offwind_cable_km())
+            cc += offwind_cable_cost(offwind_cable_km())
         n.add("Generator", f"{tech}_new", bus="oahu", carrier=tech, p_nom_extendable=True, p_nom_max=cap(tech),
               p_max_pu=ts[profile], capital_cost=cc, lifetime=A.TECH[tech]["life"], kind=tech, group=f"{tech}_new",
               profile=profile, tech=tech)
@@ -178,6 +184,7 @@ def build_network(ts, sites, fleet, year, policy, wave, carried, wave_override=N
 # --- Reliability, policy and fuel-switch constraints ------------------------------------------------------------
 def make_extra(policy, year, ts):
     share = A.RPS_TARGET[year] if policy == "rps" else None
+    mode = A.RPS_MODE[year]
 
     def extra(n, sns):
         m = n.model
@@ -190,11 +197,20 @@ def make_extra(policy, year, ts):
         ext = gen.index[gen.p_nom_extendable]
         cf = n.get_switchable_as_dense("Generator", "p_max_pu", sns)
 
-        # Hawai'i RPS: renewable share of net generation
-        if share is not None:
+        # Hawai'i RPS: renewable share of net generation (annual), or hourly-matched clean share of load
+        if share is not None and mode == "annual":
             real = gen.index[gen.carrier != "shed"]
             ren = gen.index[gen.carrier.isin(RENEWABLE)]
             m.add_constraints((p.sel(name=ren) * w).sum() - share * (p.sel(name=real) * w).sum() >= 0, name="rps")
+        elif share is not None and mode == "hourly":
+            ren = gen.index[gen.carrier.isin(RENEWABLE)]
+            clean = p.sel(name=ren).sum("name")
+            if len(n.storage_units):
+                clean = clean + m["StorageUnit-p_dispatch"].sum("name") - m["StorageUnit-p_store"].sum("name")
+            load_t = n.loads_t.p_set.loc[sns].sum(axis=1)
+            matched = m.add_variables(lower=-np.inf, upper=da(load_t), name="rps_matched")
+            m.add_constraints(matched - clean <= 0, name="rps_matched_le_clean")
+            m.add_constraints((matched * w).sum() >= share * float((load_t * w.to_series()).sum()), name="rps")
 
         # Dual-fuel units commit on one fuel at a time
         uc = gen.index[gen.committable]
@@ -301,7 +317,11 @@ def solve(n, policy, year, ts, solver):
                                    linearized_unit_commitment=True, extra_functionality=make_extra(policy, year, ts),
                                    include_objective_constant=False, log_to_console=False)
     assert status == "ok" and str(condition) == "optimal", (policy, year, status, condition)
-    duals = {"rps": float(n.model.constraints["rps"].dual) if "rps" in n.model.constraints else 0.0,
+    cons = n.model.constraints
+    duals = {"rps": float(cons["rps"].dual) if "rps" in cons else 0.0,
+             # hourly matching: value of one more clean MW in each step ($/MW per step)
+             "rps_hourly": (-cons["rps_matched_le_clean"].dual.to_series() if "rps_matched_le_clean" in cons
+                            else None),
              "erm": n.model.constraints["erm"].dual.to_series(),
              "spin": n.model.constraints["spinning_reserve"].dual.to_series()}
     return duals
@@ -345,7 +365,10 @@ def wave_value(n, duals, year, policy, sites, ts):
     for site, s in sites.iterrows():
         cf = ts[f"wave_cf_{site}"]
         energy = float((lam * cf * A.CABLE_EFFICIENCY * w).sum())
-        rps = duals["rps"] * (1 - share) * float((cf * w).sum())
+        if duals.get("rps_hourly") is not None:   # hourly matching: clean value differs by step
+            rps = float((duals["rps_hourly"].abs().reindex(cf.index).fillna(0) * cf * A.CABLE_EFFICIENCY).sum())
+        else:
+            rps = duals["rps"] * (1 - share) * float((cf * w).sum())
         erm = float((duals["erm"].reindex(cf.index).fillna(0) * cf * A.CABLE_EFFICIENCY).sum())
         cable = cable_cost(s.cable_km)
         rows.append(dict(site=site, cf=cf.mean(), energy_k=energy / 1e3, rps_k=rps / 1e3, erm_k=erm / 1e3,
@@ -391,6 +414,12 @@ def summarize(n, duals, ctx, carried):
     for site in sorted({s for s in gen.get("site", pd.Series(dtype=object)) if isinstance(s, str) and s}):
         row[f"mw_wave_{site}"] = gen.p_nom_opt[(gen.carrier == "wave") & (gen.site == site)].sum()
         row[f"mw_cable_{site}"] = links.p_nom_opt[links.site == site].sum()
+    # hourly-matched clean share of load: sum_t min(clean_t, load_t) / sum_t load_t
+    clean_t = n.generators_t.p[ren].sum(axis=1)
+    if len(su):
+        clean_t = clean_t + n.storage_units_t.p.sum(axis=1)       # dispatch - charging
+    load_t = n.loads_t.p_set.sum(axis=1)
+    row["clean_hourly_pct"] = 100 * float((np.minimum(clean_t, load_t) * w).sum() / (load_t * w).sum())
     vre = gen.index[gen.carrier.isin(VRE + ["wave"])]
     row["vre_curtail_pct"] = 100 * (1 - energy[vre].sum() / avail[vre].sum())
     return row
@@ -453,7 +482,7 @@ def main():
 
     if args.skip_sweep or ("rps", None) not in carried_by:
         return
-    # 2045 build curve: start from the no-wave RPS pathway's 2030 + 2040 builds, vary wave capex in 2045
+    # 2045 build curve (95% hourly clean): start from the no-wave RPS pathway's 2030 + 2040 builds, vary wave capex in 2045
     base = [c for c in carried_by[("rps", None)] if c["build_year"] < 2045]
     sweep = [summarize_ref(rows)]
     for capex in A.WAVE_SWEEP_CAPEX:

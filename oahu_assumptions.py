@@ -20,8 +20,12 @@ YEARS = [2030, 2040, 2045]      # myopic pathway: each year starts from the flee
 STEP_H = 3                      # wave curves are 3-hourly [USER]
 WEATHER_YEAR = 2019             # solar, wind and load weather year. Wave curves are year-agnostic [USER].
 UTC_OFFSET_HOURS = -10          # Hawai'i Standard Time, no daylight saving
-RPS_TARGET = {2030: 0.40, 2040: 0.70, 2045: 1.00}   # [HRS 269-92] share of net generation
-FOSSIL_RETIRE_AT_FULL_RPS = True  # at 100% RPS, oil-only units are deactivated (no capacity credit).
+RPS_TARGET = {2030: 0.40, 2040: 0.70, 2045: 0.95}   # [HRS 269-92] 40% / 70%; 2045 is 95% clean (not 100%)
+# "annual": renewable share of net generation over the year (the HRS 269-92 definition).
+# "hourly": hourly matching, sum_t min(clean_t, load_t) >= share x annual load, where clean_t = renewable
+#           generation + battery discharge - battery charging. A surplus hour cannot offset a deficit hour.
+RPS_MODE = {2030: "annual", 2040: "annual", 2045: "hourly"}
+FOSSIL_RETIRE_AT_FULL_RPS = True  # only at a 100% target (none in the current pathway): at 100% RPS, oil-only units are deactivated (no capacity credit).
                                   # CIP CT-1 stays, on biodiesel. Set False to keep oil units as idle backup.
 POLICIES = ["least_cost", "rps"]
 
@@ -115,8 +119,12 @@ OFFSHORE_WIND_SITE = dict(lat=21.07, lon=-157.85, landing="Honolulu")
 OFFSHORE_WIND_LOSSES = 0.85      # wake, electrical, availability
 
 # --- Wave --------------------------------------------------------------------------------------------
-WAVE_COST_FILE = "data/wave_costs.csv"       # [USER] CapEx $M/MW and OpEx $M/MW-yr by year and scenario
-WAVE_SCENARIOS = ["aggressive", "moderate", "conservative"]
+WAVE_COST_FILE = "data/wave_costs.csv"       # [USER] CapEx $M/MW and OpEx $M/MW-yr by year, Projections 1-6
+                                # (data/wave_cost_projections/). CapEx includes the export cable.
+WAVE_SCENARIOS = ["P1", "P2", "P3", "P4", "P5", "P6"]
+WAVE_SCENARIO_LABEL = {"P1": "P1 (low)", "P2": "P2 (mid)", "P3": "P3 (high)", "P4": "P4 (CorPower scaling)",
+                       "P5": "P5 (Nature min)", "P6": "P6 (Nature max)"}
+WAVE_SENSITIVITY_SCENARIO = "P2"   # wave case used in run_oahu_sensitivity.py (was "moderate", same numbers)
 WAVE_LIFETIME = 20               # [USER]
 WAVE_MARGINAL_COST = 0.0         # [USER]
 WAVE_CAP_DEFAULT_MW = 3800       # [USER] the 3.8 GW per-site cap you gave for California, applied here too
@@ -131,8 +139,12 @@ WAVE_SWEEP_OPEX_FRAC = 0.004
 WAVE_CAPEX_PER_KW = 3000         # default sweep point shown on the map ($/kW)
 
 # Export cables (offshore hub -> onshore landing)
-CABLE_COST_PER_MW_KM = 4000      # [PLACEHOLDER] $/MW/km installed subsea cable
-CABLE_LANDFALL_PER_MW = 150_000  # [PLACEHOLDER] $/MW onshore substation + landfall
+# Wave export cables cost nothing here: the wave CapEx projections already include cabling [USER].
+# The hub -> shore link is kept for its losses. (The offshore wind cable is still costed, below.)
+CABLE_COST_PER_MW_KM = 0         # wave export cable, $/MW/km (was 4,000)
+CABLE_LANDFALL_PER_MW = 0        # wave landfall + onshore substation, $/MW (was 150,000)
+OFFWIND_CABLE_COST_PER_MW_KM = 4000      # [PLACEHOLDER] floating offshore wind export cable, $/MW/km
+OFFWIND_CABLE_LANDFALL_PER_MW = 150_000  # [PLACEHOLDER] $/MW
 CABLE_LIFETIME = 40
 CABLE_EFFICIENCY = 0.98
 CABLE_ROUTING_FACTOR = 1.2       # route length / straight-line distance

@@ -13,9 +13,9 @@ from plot_style import INK, INK2, SERIES, SURFACE
 ROOT = Path(__file__).parent
 INPUTS, RESULTS = ROOT / "inputs" / "oahu", ROOT / "results" / "oahu"
 MONTHS = list("JFMAMJJASOND")
-WAVE_LABEL = {"none": "No wave", "aggressive": "Wave: aggressive", "moderate": "Wave: moderate",
-              "conservative": "Wave: conservative"}
-POLICY_LABEL = {"least_cost": "Least cost (no RPS)", "rps": "Hawai'i RPS (40% 2030, 70% 2040, 100% 2045)"}
+WAVE_LABEL = {"none": "No wave", **{k: f"Wave {v}" for k, v in A.WAVE_SCENARIO_LABEL.items()}}
+POLICY_LABEL = {"least_cost": "Least cost (no RPS)",
+                "rps": "RPS: 40% 2030, 70% 2040, 95% hourly clean 2045"}
 
 # One fixed palette slot per technology; stacks follow slot order so adjacent fills are validated pairs.
 TECH = [  # (label, color, capacity columns, generation columns)
@@ -28,7 +28,7 @@ TECH = [  # (label, color, capacity columns, generation columns)
     ("Offshore wind", SERIES[5], ["cap_offwind_mw"], ["gen_offwind_gwh"]),
     ("Oil (LSFO + diesel)", SERIES[6], ["cap_lsfo_mw", "cap_diesel_mw"], ["gen_lsfo_gwh", "gen_diesel_gwh"]),
 ]
-COST_COLOR = {"aggressive": SERIES[0], "moderate": SERIES[1], "conservative": SERIES[2]}
+COST_COLOR = {scn: SERIES[i] for i, scn in enumerate(A.WAVE_SCENARIOS)}
 
 
 def col_sum(df, cols):
@@ -39,7 +39,7 @@ def fig_pathways(df):
     """RPS pathway: capacity and generation mix by year, one column per wave cost case."""
     d = df[df.policy == "rps"]
     cases = ["none"] + A.WAVE_SCENARIOS
-    fig, axes = plt.subplots(2, 4, figsize=(13.5, 7.2), sharey="row")
+    fig, axes = plt.subplots(2, len(cases), figsize=(2.9 * len(cases), 7.2), sharey="row")
     x = np.arange(len(A.YEARS))
     for j, case in enumerate(cases):
         g = d[d.wave == case].set_index("year").reindex(A.YEARS)
@@ -58,7 +58,7 @@ def fig_pathways(df):
                 ax.plot(x, g.load_twh, "_", color=INK, markersize=26, markeredgewidth=2,
                         label="Demand" if j == 0 else None)
             ax.set_xticks(x, A.YEARS)
-            ax.set_title(WAVE_LABEL[case] if i == 0 else "")
+            ax.set_title(WAVE_LABEL[case] if i == 0 else "", fontsize=9)
             if j == 0:
                 ax.set_ylabel(("Installed capacity" if kind == "cap" else "Annual generation") + f" ({unit})")
             ax.grid(axis="x", visible=False)
@@ -83,7 +83,7 @@ def fig_wave_by_year(df):
         for scn in A.WAVE_SCENARIOS:
             g = d[d.wave == scn].sort_values("year")
             ax.plot(g.year, g.wave_mw, color=COST_COLOR[scn], marker="o", markersize=8, markeredgecolor=SURFACE,
-                    markeredgewidth=2, label=scn.capitalize())
+                    markeredgewidth=2, label=A.WAVE_SCENARIO_LABEL[scn])
             last = g.iloc[-1]
             ax.annotate(f"{last.wave_mw:,.0f} MW", (last.year, last.wave_mw), xytext=(6, 0),
                         textcoords="offset points", va="center", fontsize=8.5, color=INK2)
@@ -110,7 +110,7 @@ def fig_buildcurve():
             ax.axvline(v, color=INK2, lw=1, ls=":")
             ax.text(v, 0.97 - 0.09 * k, f" {scn} ${v:.2f}k", transform=ax.get_xaxis_transform(), fontsize=7.5,
                     color=INK2, va="top", ha="left")
-    ax1.set(title="Wave built in 2045 (100% RPS)", xlabel="Wave capex ($ thousand / kW)", ylabel="MW", ylim=(0, None))
+    ax1.set(title="Wave built in 2045 (95% hourly clean)", xlabel="Wave capex ($ thousand / kW)", ylabel="MW", ylim=(0, None))
     ax2.set(title="Annual system cost saving vs. no wave", xlabel="Wave capex ($ thousand / kW)",
             ylabel="$ million / yr")
     ax2.axhline(0, color=INK2, lw=1)
@@ -140,8 +140,8 @@ def fig_wave_value():
         ax.axhline(y, color=INK2, lw=1, ls=":")
         ax.text(len(v) - 0.45, y, f"{scn} cost", fontsize=8, color=INK2, va="bottom", ha="right")
     ax.set_xticks(x, [f"{s}\nCF {cf:.2f}" for s, cf in zip(v.index, v.cf)])
-    ax.set(ylabel="$ thousand per MW-yr", title="Value of the first MW of wave, 2045 under 100% RPS "
-           "(no-wave system) vs. annual cost + cable")
+    ax.set(ylabel="$ thousand per MW-yr", title="Value of the first MW of wave, 2045 at 95% hourly clean "
+           "(no-wave system) vs. annual cost (CapEx includes cable)")
     ax.legend(loc="upper right", fontsize=8.5)
     ax.grid(axis="x", visible=False)
     fig.tight_layout()
@@ -168,7 +168,7 @@ def fig_monthly():
     fig.savefig(RESULTS / "fig_monthly_resources.png", dpi=160)
 
 
-def fig_dispatch(tag="rps_moderate_2045"):
+def fig_dispatch(tag="rps_P2_2045"):
     n = pypsa.Network(RESULTS / "networks" / f"{tag}.nc")
     g = n.generators_t.p.T.groupby(n.generators.carrier).sum().T
     get = lambda c: g[c] if c in g else 0.0

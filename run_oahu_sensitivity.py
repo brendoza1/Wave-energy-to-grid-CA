@@ -1,4 +1,4 @@
-"""One-at-a-time sensitivities on the 2045, 100%-RPS result: no-wave and moderate-wave RPS pathways rerun
+"""One-at-a-time sensitivities on the 2045 result (95% hourly clean): no-wave and P2-wave RPS pathways rerun
 with one assumption changed. Writes results/oahu/sensitivity.csv. Run after run_oahu.py."""
 import importlib
 import logging
@@ -23,7 +23,7 @@ CASES = {  # name: (description, assumption change, wave output scale)
     "discount_5pct": ("discount rate 7% -> 5%", rate_5pct, 1.0),
     "no_reserve_margin": ("energy reserve margin 30% -> 0%", no_margin, 1.0),
     "biodiesel_25": ("biodiesel $40 -> $25/MMBtu", biodiesel_cheap, 1.0),
-    "oil_kept_as_backup": ("oil units kept (idle, count toward the margin) at 100% RPS", keep_oil_backup, 1.0),
+    "oil_kept_as_backup": ("oil units kept (idle, count toward the margin) (no effect below a 100% target)", keep_oil_backup, 1.0),
 }
 
 
@@ -44,15 +44,17 @@ def main():
         wave_cols = ts.columns[ts.columns.str.startswith("wave_cf_")]
         ts[wave_cols] *= wave_scale
         out = {}
-        for wave in [None, "moderate"]:
+        scn = A.WAVE_SENSITIVITY_SCENARIO
+        for wave in [None, scn]:
             r, _, _ = R.run_pathway(ts, sites, fleet, "rps", wave, solver)
             out[wave or "none"] = r[-1]
+        out["wave"] = out[scn]
         rows.append(dict(case=case, description=desc,
                          cost_no_wave_musd=out["none"]["system_cost_musd"],
-                         cost_moderate_wave_musd=out["moderate"]["system_cost_musd"],
-                         saving_musd=out["none"]["system_cost_musd"] - out["moderate"]["system_cost_musd"],
-                         wave_mw_2045=out["moderate"]["wave_mw"], wave_share_pct=100 * out["moderate"]["wave_gwh"]
-                         / out["moderate"]["load_twh"] / 1e3, erm_price_no_wave=out["none"]["erm_price_kw_yr"]))
+                         cost_wave_musd=out["wave"]["system_cost_musd"],
+                         saving_musd=out["none"]["system_cost_musd"] - out["wave"]["system_cost_musd"],
+                         wave_scenario=scn, wave_mw_2045=out["wave"]["wave_mw"], wave_share_pct=100 * out["wave"]["wave_gwh"]
+                         / out["wave"]["load_twh"] / 1e3, erm_price_no_wave=out["none"]["erm_price_kw_yr"]))
         print(rows[-1])
     importlib.reload(A)
     pd.DataFrame(rows).round(1).to_csv(R.RESULTS / "sensitivity.csv", index=False)

@@ -24,7 +24,7 @@ ROOT = Path(__file__).parent
 STATES = ROOT / "data" / "raw" / "census" / "cb_2023_us_state_500k.shp"
 CF_CMAP = LinearSegmentedColormap.from_list("cf", BLUE_RAMP)
 POLICY_LABEL = {"least_cost": "least cost", "renewable_100": "100% renewable", "clean_100": "100% clean",
-                "rps_2045": "2045, 100% RPS"}
+                "rps_2045": "2045, 95% hourly clean"}
 
 REGIONS = {
     "oahu": dict(assumptions=OA, states=["HI"], extent=(-158.64, -157.34, 21.2, 21.84),
