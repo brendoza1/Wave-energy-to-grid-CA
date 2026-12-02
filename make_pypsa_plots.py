@@ -24,6 +24,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import PatchCollection
+from matplotlib.legend_handler import HandlerPatch
+from matplotlib.patches import Circle
+import sys
 import numpy as np
 import pandas as pd
 import pypsa
@@ -31,8 +34,9 @@ from pypsa.plot import add_legend_circles, add_legend_lines, add_legend_patches
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "results" / "oahu" / "pypsa_plots"
-STATES = ROOT / "data" / "raw" / "census" / "cb_2023_us_state_500k.shp"
-COUNTRIES = ROOT / "data" / "raw" / "naturalearth" / "naturalearth_lowres.shp"   # Mexico backdrop
+RAW = next((d for d in (ROOT / "data" / "raw", ROOT.parent / "data" / "raw") if d.exists()), ROOT / "data" / "raw")
+STATES = RAW / "census" / "cb_2023_us_state_500k.shp"
+COUNTRIES = RAW / "naturalearth" / "naturalearth_lowres.shp"   # Mexico backdrop
 
 # --- Fig. 6 style --------------------------------------------------------------------------------------
 OCEAN, LAND, BORDER = "#add8e6", "#ffffff", "#9a9a9a"
@@ -40,6 +44,7 @@ EXIST_TX = "#ffa07a"                       # light salmon
 NEW_TX, NEW_TX_ALPHA = "#9370db", 0.32     # translucent lavender (reads #dbd3f4 on white, as in Fig. 6)
 PIE_EDGE = "#333333"
 CIRCLE = "#cdcdcd"
+UNDEVELOPED_R = 0.022                      # degrees: radius of the dashed ring marking an undeveloped wave site
 
 # Energy types and colours exactly as in Fig. 6's legend, in its order.
 CAT_COLOR = {
@@ -158,6 +163,41 @@ def frame_axes(ax, extent):
     ax.set_extent(extent, crs=ccrs.PlateCarree())
 
 
+def wave_sites(n):
+    """Wave hubs: (name, lon, lat, MW in service). Hubs with no wave generator in service count as 0 MW."""
+    hubs = n.buses[n.buses.carrier == "wave_hub"]
+    g = n.generators[n.generators.carrier == "wave"]
+    mw = g.p_nom_opt.groupby(g.bus).sum().reindex(hubs.index).fillna(0.0)
+    return [(b.replace("hub_", "").replace("OAHU_", "Site "), hubs.at[b, "x"], hubs.at[b, "y"], mw[b])
+            for b in hubs.index]
+
+
+def mark_undeveloped(n, ax, min_mw=1.0):
+    """Dashed magenta ring at every wave site the optimizer left empty (< min_mw), plus a name label at
+    every site so built and unbuilt sites can be told apart."""
+    for label, x, y, mw in wave_sites(n):
+        if mw < min_mw:
+            ax.add_patch(Circle((x, y), UNDEVELOPED_R, transform=ccrs.PlateCarree(), facecolor="none",
+                                edgecolor=CAT_COLOR["Wave"], linewidth=1.6, linestyle=(0, (3, 2)), zorder=6))
+            text, dy = label, UNDEVELOPED_R + 0.012
+        else:
+            text, dy = f"{label}\n{mw:,.0f} MW", 0.0
+        if mw < min_mw:
+            ax.text(x, y + dy, text, ha="center", va="bottom", fontsize=8.5, color="#333333", zorder=7,
+                    transform=ccrs.PlateCarree())
+        else:
+            ax.text(x, y - 0.045, text, ha="center", va="top", fontsize=8.5, color="#333333", zorder=7,
+                    transform=ccrs.PlateCarree(), fontweight="bold")
+
+
+class _DashedRing(HandlerPatch):
+    def create_artists(self, legend, orig, xd, yd, w, h, fs, trans):
+        r = min(w, h) * 0.55
+        c = Circle((w / 2 - xd, h / 2 - yd), r, facecolor="none", edgecolor=CAT_COLOR["Wave"],
+                   linewidth=1.6, linestyle=(0, (3, 2)), transform=trans)
+        return [c]
+
+
 def draw(n, name, title, extent, rmax, states, edges_exist, edges_new, tx_unit, tx_per, stat, unit, div):
     s = by_bus(n, stat, div)
     totals = s.groupby(level="bus").sum()
@@ -192,6 +232,7 @@ def draw(n, name, title, extent, rmax, states, edges_exist, edges_new, tx_unit, 
             coll.set_linewidth(0.45)
     frame_axes(ax, extent)
     ax.set_title(title, fontsize=10)
+    mark_undeveloped(n, ax)
 
     # Legends below the map, as in Fig. 6
     present = [c for c in CAT_COLOR if c in s.index.get_level_values("carrier")]
@@ -202,6 +243,13 @@ def draw(n, name, title, extent, rmax, states, edges_exist, edges_new, tx_unit, 
                        legend_kw=dict(loc="upper left", bbox_to_anchor=(-0.02, y0), ncol=2, frameon=False,
                                       fontsize=8.5, title="Generation" if stat == "supply" else "Capacity",
                                       title_fontsize=9, columnspacing=1.2, handlelength=1.3))
+
+    if any(mw < 1.0 for *_, mw in wave_sites(n)):
+        ring = Circle((0, 0), 1)
+        leg = ax.legend([ring], ["Wave site, not developed"], handler_map={Circle: _DashedRing()},
+                        loc="upper left", bbox_to_anchor=(-0.02, y0 - 0.21), frameon=False, fontsize=8.5,
+                        handlelength=1.3, handleheight=1.3)
+        ax.add_artist(leg)
 
     def bins(edges):
         fmt = (lambda v: f"{v:g}")
@@ -276,7 +324,10 @@ def bars(n, name, title):
 def main():
     logging.disable(logging.WARNING)
     OUT.mkdir(parents=True, exist_ok=True)
+    only = sys.argv[1:]                     # optional: case names to draw, e.g. oahu_rps_P2_2045
     for name, (path, title, extent, rmax, states, e_ex, e_new, tx_unit, tx_per) in CASES.items():
+        if only and name not in only:
+            continue
         n = pypsa.Network(path)
         sanitize(n)
         oahu = "oahu" in name
